@@ -19,6 +19,7 @@ import mysql.connector
 import numpy as np
 import streamlit as st
 from docx import Document as DocxDocument
+from dotenv import load_dotenv
 from google import genai
 from mysql.connector import Error
 from pypdf import PdfReader
@@ -28,6 +29,7 @@ SUPPORTED_TYPES = {"pdf", "docx", "txt"}
 DEFAULT_CHUNK_SIZE = 1200
 DEFAULT_CHUNK_OVERLAP = 180
 TOP_K_DEFAULT = 6
+ENV_FILE_CANDIDATES = (".env", ".env.example", ".venv/.env", ".venv/.env.example")
 
 ACADEMIC_ACTIONS = [
     "Summarize chapter", "Explain concept", "Generate lecture notes", "Generate MCQs",
@@ -48,8 +50,43 @@ class RetrievedChunk:
     similarity: float
 
 
+def load_environment_files() -> list[Path]:
+    """Load local dotenv files, including common beginner locations.
+
+    The application prefers real environment variables, then values from .env, and
+    finally .env.example files. Supporting .venv/.env.example keeps the app
+    usable when users place the sample file inside their virtual environment.
+    """
+    loaded: list[Path] = []
+    for relative_path in ENV_FILE_CANDIDATES:
+        path = Path(relative_path)
+        if path.exists():
+            load_dotenv(path, override=False)
+            loaded.append(path)
+    return loaded
+
+
 def get_env(name: str, default: str = "") -> str:
-    return os.getenv(name, default)
+    env_value = os.getenv(name)
+    if env_value is not None:
+        return env_value
+    try:
+        secret_value = st.secrets.get(name)
+    except (AttributeError, FileNotFoundError, KeyError):
+        secret_value = None
+    return str(secret_value) if secret_value is not None else default
+
+
+def require_google_api_key() -> str | None:
+    api_key = get_env("GOOGLE_API_KEY").strip()
+    if api_key and not api_key.startswith("your_"):
+        return api_key
+    st.error(
+        "Google Gemini API key is missing. Add GOOGLE_API_KEY to a .env file "
+        "in the project root, Streamlit secrets, your shell environment, or "
+        ".venv/.env.example, then rerun the app."
+    )
+    return None
 
 
 def mysql_config() -> dict[str, Any]:
@@ -115,16 +152,19 @@ def initialize_database() -> None:
         conn.commit()
 
 
-def genai_client() -> genai.Client:
-    api_key = get_env("GOOGLE_API_KEY")
+def genai_client() -> genai.Client | None:
+    api_key = require_google_api_key()
     if not api_key:
-        st.warning("Set GOOGLE_API_KEY to enable embeddings and Gemini Flash responses.")
+        return None
     return genai.Client(api_key=api_key)
 
 
 def embed_text(text: str) -> list[float]:
     model = get_env("GEMINI_EMBEDDING_MODEL", "text-embedding-004")
-    response = genai_client().models.embed_content(model=model, contents=text)
+    client = genai_client()
+    if client is None:
+        raise RuntimeError("GOOGLE_API_KEY is required before documents can be processed.")
+    response = client.models.embed_content(model=model, contents=text)
     embedding = response.embeddings[0].values
     return [float(v) for v in embedding]
 
@@ -147,7 +187,10 @@ Question or academic task:
 {question}
 """
     model = get_env("GEMINI_FLASH_MODEL", "gemini-1.5-flash")
-    response = genai_client().models.generate_content(model=model, contents=prompt)
+    client = genai_client()
+    if client is None:
+        return "The answer is not available in the uploaded documents."
+    response = client.models.generate_content(model=model, contents=prompt)
     return response.text or "The answer is not available in the uploaded documents."
 
 
@@ -246,6 +289,7 @@ def inject_css() -> None:
 def main() -> None:
     st.set_page_config(page_title=APP_TITLE, page_icon="🎓", layout="wide")
     inject_css()
+    loaded_env_files = load_environment_files()
     if "messages" not in st.session_state:
         st.session_state.messages = []
     try:
@@ -258,12 +302,17 @@ def main() -> None:
     with st.sidebar:
         st.markdown("# 🎓 Academic RAG")
         st.markdown('<span class="status-dot"></span>Faculty-ready document assistant', unsafe_allow_html=True)
+        if loaded_env_files:
+            st.caption("Loaded config: " + ", ".join(str(path) for path in loaded_env_files))
+        else:
+            st.caption("No .env file found; using environment variables or Streamlit secrets.")
         st.divider()
         st.subheader("Upload documents")
         size = st.slider("Chunk size", 600, 2400, DEFAULT_CHUNK_SIZE, 100)
         overlap = st.slider("Chunk overlap", 50, 400, DEFAULT_CHUNK_OVERLAP, 10)
         uploaded = st.file_uploader("PDF, DOCX, or TXT", type=list(SUPPORTED_TYPES), accept_multiple_files=True)
-        if st.button("Process uploads", use_container_width=True, disabled=not db_ready or not uploaded):
+        google_ready = bool(require_google_api_key())
+        if st.button("Process uploads", use_container_width=True, disabled=not db_ready or not uploaded or not google_ready):
             progress = st.progress(0, text="Starting ingestion...")
             for i, file in enumerate(uploaded, start=1):
                 with st.status(f"Indexing {file.name}", expanded=True):
@@ -335,6 +384,7 @@ def main() -> None:
         st.markdown("### Provider settings")
         st.write("Current implementation uses Google Gemini embeddings and Gemini Flash. The provider abstraction is ready for later Groq, OpenAI, and Ollama integrations.")
         st.code("GOOGLE_API_KEY, GEMINI_EMBEDDING_MODEL, GEMINI_FLASH_MODEL, MYSQL_*", language="bash")
+        st.info("Recommended: copy .env.example to .env in the project root. For your current setup, .venv/.env.example is also loaded for compatibility.")
 
 if __name__ == "__main__":
     main()
