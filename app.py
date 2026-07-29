@@ -275,6 +275,32 @@ def retrieve(question: str, scope: str, selected_doc: int | None, top_k: int) ->
     return sorted(scored, key=lambda c: c.similarity, reverse=True)[:top_k]
 
 
+def answer_from_documents(prompt: str, scope: str, selected_doc: int | None, top_k: int, db_ready: bool) -> tuple[str, list[RetrievedChunk]]:
+    """Retrieve relevant chunks and generate a grounded answer for a chat or tool prompt."""
+    chunks = retrieve(prompt, scope, selected_doc, top_k) if db_ready else []
+    if not chunks:
+        return "The answer is not available in the uploaded documents.", chunks
+    return generate_answer(prompt, chunks), chunks
+
+
+def render_assistant_response(prompt: str, scope: str, selected_doc: int | None, top_k: int, db_ready: bool) -> None:
+    """Run the RAG pipeline, render the answer, and store it in chat history."""
+    st.session_state.messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking with retrieved sources..."):
+            answer, chunks = answer_from_documents(prompt, scope, selected_doc, top_k, db_ready)
+        st.markdown(answer)
+        with st.expander("Retrieved citations"):
+            for i, chunk in enumerate(chunks, start=1):
+                st.write(
+                    f"Source {i}: {chunk.file_name}, chunk {chunk.chunk_index + 1}, "
+                    f"similarity {chunk.similarity:.3f}"
+                )
+    st.session_state.messages.append({"role": "assistant", "content": answer})
+
+
 def inject_css() -> None:
     st.markdown("""
     <style>
@@ -353,26 +379,21 @@ def main() -> None:
         with left:
             for msg in st.session_state.messages:
                 with st.chat_message(msg["role"]): st.markdown(msg["content"])
-            prompt = st.chat_input("Ask from your uploaded academic documents...")
+            pending_prompt = st.session_state.pop("pending_prompt", None)
+            prompt = pending_prompt or st.chat_input("Ask from your uploaded academic documents...")
             if prompt:
-                st.session_state.messages.append({"role": "user", "content": prompt})
-                with st.chat_message("user"): st.markdown(prompt)
-                with st.chat_message("assistant"):
-                    with st.spinner("Thinking with retrieved sources..."):
-                        chunks = retrieve(prompt, scope, selected_doc, top_k) if db_ready else []
-                        answer = generate_answer(prompt, chunks) if chunks else "The answer is not available in the uploaded documents."
-                    st.markdown(answer)
-                    with st.expander("Retrieved citations"):
-                        for i, c in enumerate(chunks, start=1):
-                            st.write(f"Source {i}: {c.file_name}, chunk {c.chunk_index + 1}, similarity {c.similarity:.3f}")
-                st.session_state.messages.append({"role": "assistant", "content": answer})
+                render_assistant_response(prompt, scope, selected_doc, top_k, db_ready)
 
     with tab_actions:
         st.markdown("### Academic quick actions")
+        st.caption("Choose an action and optionally add a topic, chapter, paper title, or instructions. The app will run the RAG pipeline automatically; you do not need to copy and paste the prompt.")
+        action_detail = st.text_input("Optional focus", placeholder="Example: Unit 2 neural networks, Chapter 4, or Paper A vs Paper B")
         cols = st.columns(3)
         for idx, action in enumerate(ACADEMIC_ACTIONS):
             if cols[idx % 3].button(action, use_container_width=True):
-                st.session_state.messages.append({"role":"user", "content": f"{action} using the uploaded documents."})
+                detail = f" Focus on: {action_detail}." if action_detail else ""
+                st.session_state.pending_prompt = f"{action} using the uploaded documents.{detail}"
+                st.success(f"Running: {action}. Open the Chat tab to view the answer.")
                 st.rerun()
 
     with tab_sources:

@@ -10,7 +10,7 @@ A professional Streamlit Retrieval-Augmented Generation (RAG) application for un
 - MySQL persistence for document metadata, chunks, embeddings, and chat history.
 - Source-grounded prompt that refuses to answer when content is unavailable.
 - Streamlit interface with chat, sidebar document management, tabs, cards, metrics, progress, settings, and academic quick actions.
-- Academic workflows: summaries, MCQs, viva questions, assignments, formulas, algorithms, references, quizzes, lecture notes, lab summaries, and more.
+- Academic workflows: summaries, MCQs, viva questions, assignments, formulas, algorithms, references, quizzes, lecture notes, lab summaries, and more. Clicking an Academic tools action automatically sends that task to the chat; you do not need to copy and paste it.
 
 ## Setup
 
